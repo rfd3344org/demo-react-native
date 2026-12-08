@@ -1,0 +1,48 @@
+{
+  "expo": {
+    "name": "BT Share & Review",
+    "slug": "bt-share-review",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.estel.btsharereview",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Allow BT Share & Review to discover and exchange text and images with your PC over Bluetooth."
+      }
+    },
+    "android": {
+      "package": "com.estel.btsharereview",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-sqlite",
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow BT Share & Review to select images to send over Bluetooth."
+        }
+      ],
+      [
+        "react-native-ble-manager",
+        {
+          "neverForLocation": true,
+          "bluetoothAlwaysPermission": "Allow BT Share & Review to discover and exchange text and images with your PC over Bluetooth.",
+          "isBleRequired": true
+        }
+      ]
+    ]
+  }
+}
