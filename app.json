@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "GitHub Image Uploader",
+    "slug": "github-image-uploader",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.estel.githubimageuploader"
+    },
+    "android": {
+      "package": "com.estel.githubimageuploader",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow GitHub Image Uploader to select photos to upload to your repository.",
+          "cameraPermission": "Allow GitHub Image Uploader to take photos to upload to your repository."
+        }
+      ]
+    ]
+  }
+}
