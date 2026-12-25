@@ -1,8 +1,7 @@
-export type ConflictStrategy = 'rename' | 'overwrite' | 'fail';
+export type ConflictStrategy = 'skip' | 'rename' | 'overwrite' | 'fail';
 
 export interface GitHubConfig {
   token: string;
-  oauthClientId: string;
   owner: string;
   repo: string;
   branch: string;
@@ -13,14 +12,6 @@ export interface GitHubUser {
   login: string;
   name: string | null;
   avatarUrl: string;
-}
-
-export interface DeviceCodeResponse {
-  deviceCode: string;
-  userCode: string;
-  verificationUri: string;
-  expiresIn: number;
-  interval: number;
 }
 
 export interface GitHubRepoSummary {
@@ -51,25 +42,14 @@ export interface PreparedImage {
   extension: string;
 }
 
-export interface UploadRecord {
-  id: string;
-  owner: string;
-  repo: string;
-  branch: string;
+export interface RepoImageEntry {
+  name: string;
   path: string;
-  fileName: string;
   sha: string;
-  commitSha: string;
-  commitMessage: string;
-  byteLength: number;
-  width: number;
-  height: number;
+  size: number;
   htmlUrl: string;
   rawUrl: string;
   cdnUrl: string;
   markdown: string;
-  relativePath?: string;
-  relativeMarkdown?: string;
-  localUri?: string;
-  createdAt: string;
+  relativeMarkdown: string;
 }

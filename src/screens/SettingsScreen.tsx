@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,25 +12,21 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RepoPickerModal } from '../components/RepoPickerModal';
 import { StatusBanner } from '../components/StatusBanner';
 import { listRepoBranches } from '../services/githubApi';
 import { useAppState } from '../state/AppContext';
 import { Colors } from '../theme/colors';
 import type {
-  ConflictStrategy,
   GitHubConfig,
   GitHubRepoSummary,
 } from '../types/github';
 import { parseRepoSlug, UPLOAD_FOLDER } from '../utils/path';
 
-const CONFLICT_OPTIONS: Array<{ value: ConflictStrategy; label: string }> = [
-  { value: 'rename', label: 'Auto-rename' },
-  { value: 'overwrite', label: 'Overwrite' },
-  { value: 'fail', label: 'Stop on conflict' },
-];
-
 export const SettingsScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const {
     config,
     repos,
@@ -161,8 +158,25 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
+  const scrollToTokenArea = () => {
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 150);
+  };
+
   return (
-    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + 56 : 0}
+    >
+      <ScrollView
+        ref={scrollViewRef}
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        automaticallyAdjustKeyboardInsets
+      >
       {connectedUser ? (
         <View style={styles.accountCard}>
           <Image source={{ uri: connectedUser.avatarUrl }} style={styles.avatar} />
@@ -255,35 +269,9 @@ export const SettingsScreen: React.FC = () => {
         </View>
 
         <Text style={styles.helpText}>
-          Images are always uploaded in original quality and resolution to{' '}
-          <Text style={styles.bold}>./{UPLOAD_FOLDER}/</Text>.
+          Original images upload to <Text style={styles.bold}>./{UPLOAD_FOLDER}/</Text>.
+          Existing filenames are scanned and skipped automatically.
         </Text>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Upload Options</Text>
-
-        <View style={styles.field}>
-          <Text style={styles.label}>If Filename Exists in {UPLOAD_FOLDER}/</Text>
-          <View style={styles.chipRow}>
-            {CONFLICT_OPTIONS.map((opt) => (
-              <TouchableOpacity
-                key={opt.value}
-                style={[styles.chip, draft.conflictStrategy === opt.value && styles.chipActive]}
-                onPress={() => setDraft((prev) => ({ ...prev, conflictStrategy: opt.value }))}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    draft.conflictStrategy === opt.value && styles.chipTextActive,
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
       </View>
 
       <View style={styles.card}>
@@ -298,6 +286,7 @@ export const SettingsScreen: React.FC = () => {
             style={[styles.input, styles.tokenInput]}
             value={draft.token}
             onChangeText={(token) => setDraft((prev) => ({ ...prev, token }))}
+            onFocus={scrollToTokenArea}
             placeholder="github_pat_... or ghp_..."
             secureTextEntry={!showToken}
             autoCapitalize="none"
@@ -354,13 +343,18 @@ export const SettingsScreen: React.FC = () => {
         onSelect={handleSelectRepo}
         onClose={() => setRepoModalOpen(false)}
       />
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 };
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
   container: {
     padding: 16,
+    paddingBottom: 32,
     gap: 14,
   },
   accountCard: {

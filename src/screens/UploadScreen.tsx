@@ -8,39 +8,38 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { CopyRow } from '../components/CopyRow';
 import { RepoPickerModal } from '../components/RepoPickerModal';
 import { StatusBanner } from '../components/StatusBanner';
-import { useAppState } from '../state/AppContext';
-import { Colors } from '../theme/colors';
-import type { SelectedImage, UploadRecord } from '../types/github';
 import {
-  buildGitHubUrls,
-  buildImagesRepoPath,
+  useAppState,
+  type UploadItemStatus,
+  type UploadQueueItem,
+} from '../state/AppContext';
+import { Colors } from '../theme/colors';
+import {
   formatBytes,
   generateDefaultFileName,
   sanitizeFileName,
   UPLOAD_FOLDER,
 } from '../utils/path';
 
-interface QueueItem {
-  id: string;
-  image: SelectedImage;
-  fileName: string;
-  commitMessage: string;
+let queueSeq = 0;
+
+function makeQueueId(): string {
+  queueSeq += 1;
+  return `${Date.now()}-${queueSeq}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function toQueueItem(asset: ImagePicker.ImagePickerAsset): QueueItem {
+function toQueueItem(asset: ImagePicker.ImagePickerAsset): UploadQueueItem {
   const mimeType = asset.mimeType ?? 'image/jpeg';
   const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg';
   const rawName = asset.fileName || generateDefaultFileName(ext);
   const cleanName = sanitizeFileName(rawName, ext);
   return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: makeQueueId(),
     image: {
       uri: asset.uri,
       fileName: cleanName,
@@ -52,10 +51,11 @@ function toQueueItem(asset: ImagePicker.ImagePickerAsset): QueueItem {
     },
     fileName: cleanName,
     commitMessage: `Upload ${cleanName}`,
+    status: 'pending',
   };
 }
 
-function readWebFileAsQueueItem(file: File): Promise<QueueItem> {
+function readWebFileAsQueueItem(file: File): Promise<UploadQueueItem> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -71,7 +71,7 @@ function readWebFileAsQueueItem(file: File): Promise<QueueItem> {
       const img = new window.Image();
       img.onload = () => {
         resolve({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: makeQueueId(),
           image: {
             uri: dataUrl,
             fileName: cleanName,
@@ -83,11 +83,12 @@ function readWebFileAsQueueItem(file: File): Promise<QueueItem> {
           },
           fileName: cleanName,
           commitMessage: `Upload ${cleanName}`,
+          status: 'pending',
         });
       };
       img.onerror = () => {
         resolve({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: makeQueueId(),
           image: {
             uri: dataUrl,
             fileName: cleanName,
@@ -99,6 +100,7 @@ function readWebFileAsQueueItem(file: File): Promise<QueueItem> {
           },
           fileName: cleanName,
           commitMessage: `Upload ${cleanName}`,
+          status: 'pending',
         });
       };
       img.src = dataUrl;
@@ -108,9 +110,50 @@ function readWebFileAsQueueItem(file: File): Promise<QueueItem> {
   });
 }
 
+const StatusPill: React.FC<{ status: UploadItemStatus }> = ({ status }) => {
+  if (status === 'uploading') {
+    return (
+      <View style={[styles.statusPill, styles.statusUploading]}>
+        <ActivityIndicator size="small" color={Colors.primary} />
+        <Text style={[styles.statusText, styles.statusUploadingText]}>Uploading</Text>
+      </View>
+    );
+  }
+  if (status === 'uploaded') {
+    return (
+      <View style={[styles.statusPill, styles.statusUploaded]}>
+        <Ionicons name="checkmark-circle" size={14} color={Colors.success} />
+        <Text style={[styles.statusText, styles.statusUploadedText]}>Uploaded</Text>
+      </View>
+    );
+  }
+  if (status === 'skipped') {
+    return (
+      <View style={[styles.statusPill, styles.statusSkipped]}>
+        <Ionicons name="remove-circle-outline" size={14} color={Colors.textSecondary} />
+        <Text style={[styles.statusText, styles.statusSkippedText]}>Skipped</Text>
+      </View>
+    );
+  }
+  if (status === 'error') {
+    return (
+      <View style={[styles.statusPill, styles.statusError]}>
+        <Ionicons name="alert-circle" size={14} color={Colors.danger} />
+        <Text style={[styles.statusText, styles.statusErrorText]}>Failed</Text>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.statusPill, styles.statusPending]}>
+      <Text style={[styles.statusText, styles.statusPendingText]}>Queued</Text>
+    </View>
+  );
+};
+
 export const UploadScreen: React.FC<{
+  active: boolean;
   onOpenSettings: () => void;
-}> = ({ onOpenSettings }) => {
+}> = ({ active, onOpenSettings }) => {
   const {
     config,
     isConfigured,
@@ -118,33 +161,38 @@ export const UploadScreen: React.FC<{
     loadingRepos,
     refreshUserRepos,
     selectTargetRepo,
-    uploadImage,
+    uploadQueue,
+    uploading,
+    uploadProgress,
+    uploadError,
+    lastUploadSummary,
+    addUploadItems,
+    removeUploadItem,
+    clearUploadQueue,
+    setUploadError,
+    dismissUploadSummary,
+    startUploadQueue,
   } = useAppState();
 
-  const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
   const [repoModalOpen, setRepoModalOpen] = useState(false);
 
-  const [uploading, setUploading] = useState(false);
-  const [progressLabel, setProgressLabel] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [uploadedResults, setUploadedResults] = useState<UploadRecord[]>([]);
-
-  const appendWebFiles = useCallback(async (files: File[]) => {
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-    if (!imageFiles.length) return;
-    setErrorMsg(null);
-    try {
-      const items = await Promise.all(imageFiles.slice(0, 10).map(readWebFileAsQueueItem));
-      setQueue((prev) => [...prev, ...items]);
-      setUploadedResults([]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load image.');
-    }
-  }, []);
+  const appendWebFiles = useCallback(
+    async (files: File[]) => {
+      const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+      if (!imageFiles.length) return;
+      setUploadError(null);
+      try {
+        const items = await Promise.all(imageFiles.map(readWebFileAsQueueItem));
+        addUploadItems(items);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Failed to load image.');
+      }
+    },
+    [addUploadItems, setUploadError]
+  );
 
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    if (!active || Platform.OS !== 'web' || typeof window === 'undefined') return;
     const handlePaste = (event: ClipboardEvent) => {
       const items = Array.from(event.clipboardData?.items ?? []);
       const imageFiles = items
@@ -157,22 +205,14 @@ export const UploadScreen: React.FC<{
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [appendWebFiles]);
-
-  const activeItem = queue[selectedIndex] ?? null;
-
-  const updateActiveItem = (patch: Partial<Pick<QueueItem, 'fileName' | 'commitMessage'>>) => {
-    setQueue((prev) =>
-      prev.map((item, idx) => (idx === selectedIndex ? { ...item, ...patch } : item))
-    );
-  };
+  }, [active, appendWebFiles]);
 
   const handlePickFromLibrary = async () => {
-    setErrorMsg(null);
+    setUploadError(null);
     if (Platform.OS !== 'web') {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!perm.granted) {
-        setErrorMsg('Photo library permission is required to pick images.');
+        setUploadError('Photo library permission is required to pick images.');
         return;
       }
     }
@@ -180,7 +220,7 @@ export const UploadScreen: React.FC<{
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsMultipleSelection: true,
-      selectionLimit: 10,
+      selectionLimit: 0,
       quality: 1,
     });
 
@@ -188,22 +228,19 @@ export const UploadScreen: React.FC<{
       return;
     }
 
-    const items = res.assets.map(toQueueItem);
-    setQueue(items);
-    setSelectedIndex(0);
-    setUploadedResults([]);
+    addUploadItems(res.assets.map(toQueueItem));
   };
 
   const handleTakePhoto = async () => {
-    setErrorMsg(null);
+    setUploadError(null);
     if (Platform.OS === 'web') {
-      setErrorMsg('Camera capture is available on iOS and Android devices.');
+      setUploadError('Camera capture is available on iOS and Android devices.');
       return;
     }
 
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      setErrorMsg('Camera permission is required to take a photo.');
+      setUploadError('Camera permission is required to take a photo.');
       return;
     }
 
@@ -216,72 +253,37 @@ export const UploadScreen: React.FC<{
       return;
     }
 
-    const items = res.assets.map(toQueueItem);
-    setQueue(items);
-    setSelectedIndex(0);
-    setUploadedResults([]);
-  };
-
-  const handleRemoveQueued = (index: number) => {
-    setQueue((prev) => {
-      const next = prev.filter((_, i) => i !== index);
-      if (selectedIndex >= next.length) {
-        setSelectedIndex(Math.max(0, next.length - 1));
-      }
-      return next;
-    });
+    addUploadItems(res.assets.map(toQueueItem));
   };
 
   const handleUploadAll = async () => {
     if (!isConfigured) {
-      setErrorMsg('Select a target GitHub repository first.');
+      setUploadError('Select a target GitHub repository first.');
       setRepoModalOpen(true);
       return;
     }
-    if (!queue.length) {
+    if (!uploadQueue.length) {
       return;
     }
 
-    setUploading(true);
-    setErrorMsg(null);
-    const completed: UploadRecord[] = [];
-
-    try {
-      for (let i = 0; i < queue.length; i += 1) {
-        const item = queue[i];
-        setProgressLabel(
-          queue.length > 1
-            ? `Uploading ${i + 1} of ${queue.length}: ${item.fileName}...`
-            : `Uploading ${item.fileName}...`
-        );
-        const record = await uploadImage({
-          image: item.image,
-          fileName: item.fileName,
-          commitMessage: item.commitMessage,
-        });
-        completed.push(record);
-      }
-
-      setUploadedResults(completed);
-      setQueue([]);
-      setSelectedIndex(0);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upload failed.';
-      setErrorMsg(msg);
-      if (completed.length > 0) {
-        setUploadedResults(completed);
-        setQueue((prev) => prev.slice(completed.length));
-        setSelectedIndex(0);
-      }
-    } finally {
-      setUploading(false);
-      setProgressLabel(null);
-    }
+    await startUploadQueue();
   };
 
-  const previewPath = activeItem
-    ? buildImagesRepoPath(activeItem.fileName)
-    : `${UPLOAD_FOLDER}/example.jpg`;
+  const summaryMessage = lastUploadSummary
+    ? [
+        lastUploadSummary.uploaded > 0
+          ? `${lastUploadSummary.uploaded} uploaded`
+          : null,
+        lastUploadSummary.skipped > 0
+          ? `${lastUploadSummary.skipped} skipped (already uploaded)`
+          : null,
+        lastUploadSummary.failed > 0
+          ? `${lastUploadSummary.failed} failed`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : null;
 
   const webDropProps =
     Platform.OS === 'web'
@@ -328,7 +330,7 @@ export const UploadScreen: React.FC<{
             </Text>
             <Text style={styles.repoSelectorSub} numberOfLines={1}>
               {isConfigured
-                ? `Branch: ${config.branch} · Uploads to ./${UPLOAD_FOLDER}/ (original size)`
+                ? `Branch: ${config.branch} · ./${UPLOAD_FOLDER}/`
                 : `Uploads original images to ./${UPLOAD_FOLDER}/`}
             </Text>
           </View>
@@ -336,7 +338,22 @@ export const UploadScreen: React.FC<{
         </TouchableOpacity>
       </View>
 
-      {errorMsg ? <StatusBanner tone="error" message={errorMsg} /> : null}
+      {uploadError ? (
+        <StatusBanner
+          tone="error"
+          message={uploadError}
+          actionLabel="Dismiss"
+          onAction={() => setUploadError(null)}
+        />
+      ) : null}
+      {summaryMessage ? (
+        <StatusBanner
+          tone={lastUploadSummary && lastUploadSummary.failed > 0 ? 'warning' : 'success'}
+          message={`Upload finished: ${summaryMessage}.`}
+          actionLabel="Dismiss"
+          onAction={dismissUploadSummary}
+        />
+      ) : null}
 
       <View style={styles.card} {...webDropProps}>
         <Text style={styles.sectionTitle}>Select Images</Text>
@@ -358,95 +375,49 @@ export const UploadScreen: React.FC<{
             <Text style={styles.secondaryPickText}>Camera</Text>
           </TouchableOpacity>
         </View>
-        {Platform.OS === 'web' ? (
-          <Text style={styles.webHint}>
-            Drag & drop image files here or press Cmd/Ctrl+V to paste. Original files are
-            uploaded without resizing.
-          </Text>
-        ) : (
-          <Text style={styles.webHint}>
-            Original images are uploaded directly to ./{UPLOAD_FOLDER}/ without resizing.
-          </Text>
-        )}
+        <Text style={styles.hintText}>
+          Already-uploaded files in ./{UPLOAD_FOLDER}/ are scanned and skipped automatically.
+        </Text>
       </View>
 
-      {queue.length > 0 && activeItem ? (
+      {uploadQueue.length > 0 ? (
         <View style={styles.card}>
-          <View style={styles.queueHeader}>
+          <View style={styles.rowBetween}>
             <Text style={styles.sectionTitle}>
-              Ready to Upload ({queue.length} {queue.length === 1 ? 'image' : 'images'})
+              Images ({uploadQueue.length})
             </Text>
-            <TouchableOpacity
-              onPress={() => {
-                setQueue([]);
-                setSelectedIndex(0);
-              }}
-              disabled={uploading}
-            >
+            <TouchableOpacity onPress={clearUploadQueue} disabled={uploading}>
               <Text style={styles.clearText}>Clear</Text>
             </TouchableOpacity>
           </View>
 
-          {queue.length > 1 ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.thumbStrip}>
-              {queue.map((item, idx) => (
-                <TouchableOpacity
-                  key={item.id}
-                  onPress={() => setSelectedIndex(idx)}
-                  style={[
-                    styles.thumbWrap,
-                    idx === selectedIndex && styles.thumbWrapSelected,
-                  ]}
-                >
-                  <Image source={{ uri: item.image.uri }} style={styles.thumbImg} />
+          <View style={styles.list}>
+            {uploadQueue.map((item) => (
+              <View key={item.id} style={styles.listRow}>
+                <Image source={{ uri: item.image.uri }} style={styles.rowThumb} />
+                <View style={styles.rowInfo}>
+                  <Text style={styles.rowName} numberOfLines={1}>
+                    {item.fileName}
+                  </Text>
+                  <Text style={styles.rowMeta} numberOfLines={1}>
+                    {item.image.fileSize ? formatBytes(item.image.fileSize) : 'Original image'}
+                    {item.error ? ` · ${item.error}` : ''}
+                  </Text>
+                </View>
+                <StatusPill status={item.status} />
+                {!uploading ? (
                   <TouchableOpacity
-                    style={styles.thumbRemove}
-                    onPress={() => handleRemoveQueued(idx)}
-                    hitSlop={6}
+                    onPress={() => removeUploadItem(item.id)}
+                    hitSlop={8}
+                    style={styles.rowRemoveBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${item.fileName}`}
                   >
-                    <Ionicons name="close-circle" size={18} color={Colors.danger} />
+                    <Ionicons name="close" size={18} color={Colors.muted} />
                   </TouchableOpacity>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          ) : null}
-
-          <Image
-            source={{ uri: activeItem.image.uri }}
-            style={styles.previewImage}
-            resizeMode="contain"
-          />
-
-          <Text style={styles.metaText}>
-            Original: {activeItem.image.width > 0
-              ? `${activeItem.image.width} × ${activeItem.image.height}px`
-              : 'Original resolution'}
-            {activeItem.image.fileSize ? ` · ${formatBytes(activeItem.image.fileSize)}` : ''}
-          </Text>
-
-          <View style={styles.field}>
-            <Text style={styles.fieldLabel}>Filename</Text>
-            <TextInput
-              style={styles.input}
-              value={activeItem.fileName}
-              onChangeText={(text) => updateActiveItem({ fileName: text })}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="image.jpg"
-              editable={!uploading}
-            />
-            <Text style={styles.helperText}>Destination: ./{previewPath}</Text>
-          </View>
-
-          <View style={styles.field}>
-            <Text style={styles.fieldLabel}>Commit Message</Text>
-            <TextInput
-              style={styles.input}
-              value={activeItem.commitMessage}
-              onChangeText={(text) => updateActiveItem({ commitMessage: text })}
-              placeholder={`Upload ${activeItem.fileName}`}
-              editable={!uploading}
-            />
+                ) : null}
+              </View>
+            ))}
           </View>
 
           <TouchableOpacity
@@ -457,55 +428,21 @@ export const UploadScreen: React.FC<{
             {uploading ? (
               <>
                 <ActivityIndicator color="#FFFFFF" size="small" />
-                <Text style={styles.uploadBtnText}>{progressLabel ?? 'Uploading...'}</Text>
+                <Text style={styles.uploadBtnText}>
+                  {uploadProgress?.label ?? 'Processing...'}
+                </Text>
               </>
             ) : (
               <>
                 <Ionicons name="cloud-upload-outline" size={20} color="#FFFFFF" />
                 <Text style={styles.uploadBtnText}>
-                  {queue.length > 1
-                    ? `Upload ${queue.length} Images to ${UPLOAD_FOLDER}/`
-                    : `Upload to ${UPLOAD_FOLDER}/`}
+                  {uploadQueue.length > 1
+                    ? `Scan & Upload ${uploadQueue.length} Images`
+                    : 'Scan & Upload Image'}
                 </Text>
               </>
             )}
           </TouchableOpacity>
-        </View>
-      ) : null}
-
-      {uploadedResults.length > 0 ? (
-        <View style={styles.card}>
-          <StatusBanner
-            tone="success"
-            message={`Uploaded ${uploadedResults.length} ${
-              uploadedResults.length === 1 ? 'image' : 'images'
-            } to ${config.owner}/${config.repo}`}
-          />
-          {uploadedResults.map((item) => {
-            const fallbackUrls = buildGitHubUrls({
-              owner: item.owner,
-              repo: item.repo,
-              branch: item.branch,
-              path: item.path,
-              downloadUrl: item.rawUrl,
-              altText: item.fileName,
-            });
-            return (
-              <View key={item.id} style={styles.resultBox}>
-                <Text style={styles.resultTitle}>
-                  {item.path} ({formatBytes(item.byteLength)})
-                </Text>
-                <CopyRow label="Markdown (Raw)" value={item.markdown} />
-                <CopyRow
-                  label="Markdown (Relative)"
-                  value={item.relativeMarkdown || fallbackUrls.relativeMarkdown}
-                />
-                <CopyRow label="Raw URL" value={item.rawUrl} />
-                <CopyRow label="jsDelivr CDN" value={item.cdnUrl} />
-                <CopyRow label="GitHub Page" value={item.htmlUrl} />
-              </View>
-            );
-          })}
         </View>
       ) : null}
 
@@ -611,79 +548,90 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
-  webHint: {
+  hintText: {
     fontSize: 12,
     color: Colors.textSecondary,
     textAlign: 'center',
-  },
-  queueHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
   },
   clearText: {
     color: Colors.danger,
     fontSize: 13,
     fontWeight: '600',
   },
-  thumbStrip: {
+  list: {
+    gap: 8,
+  },
+  listRow: {
     flexDirection: 'row',
-  },
-  thumbWrap: {
-    width: 68,
-    height: 68,
-    marginRight: 8,
-    borderRadius: 8,
-    borderWidth: 2,
-    borderColor: 'transparent',
-    overflow: 'hidden',
-  },
-  thumbWrapSelected: {
-    borderColor: Colors.primary,
-  },
-  thumbImg: {
-    width: '100%',
-    height: '100%',
-  },
-  thumbRemove: {
-    position: 'absolute',
-    top: 2,
-    right: 2,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 10,
-  },
-  previewImage: {
-    width: '100%',
-    height: 220,
+    alignItems: 'center',
+    gap: 10,
+    padding: 8,
     borderRadius: 10,
     backgroundColor: Colors.surfaceMuted,
   },
-  metaText: {
-    fontSize: 12,
-    color: Colors.textSecondary,
-    textAlign: 'center',
-  },
-  field: {
-    gap: 6,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.textSecondary,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: Colors.border,
+  rowThumb: {
+    width: 44,
+    height: 44,
     borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: Colors.text,
-    backgroundColor: Colors.background,
+    backgroundColor: Colors.border,
   },
-  helperText: {
-    fontSize: 12,
-    color: Colors.muted,
+  rowInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  rowName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.text,
+  },
+  rowMeta: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  statusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  statusPending: {
+    backgroundColor: Colors.card,
+  },
+  statusPendingText: {
+    color: Colors.textSecondary,
+  },
+  statusUploading: {
+    backgroundColor: Colors.primarySoft,
+  },
+  statusUploadingText: {
+    color: Colors.primary,
+  },
+  statusUploaded: {
+    backgroundColor: Colors.successSoft,
+  },
+  statusUploadedText: {
+    color: Colors.success,
+  },
+  statusSkipped: {
+    backgroundColor: Colors.border,
+  },
+  statusSkippedText: {
+    color: Colors.textSecondary,
+  },
+  statusError: {
+    backgroundColor: Colors.dangerSoft,
+  },
+  statusErrorText: {
+    color: Colors.danger,
+  },
+  rowRemoveBtn: {
+    padding: 2,
   },
   uploadBtn: {
     flexDirection: 'row',
@@ -693,7 +641,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.success,
     borderRadius: 10,
     paddingVertical: 14,
-    marginTop: 4,
+    marginTop: 2,
   },
   uploadBtnDisabled: {
     opacity: 0.65,
@@ -702,16 +650,5 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
-  },
-  resultBox: {
-    gap: 8,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-  },
-  resultTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.text,
   },
 });

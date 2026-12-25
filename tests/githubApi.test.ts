@@ -4,8 +4,7 @@ import {
   deleteFileFromGitHub,
   getExistingImageSha,
   GitHubApiError,
-  pollDeviceAccessToken,
-  requestDeviceCode,
+  listImagesFolderContents,
   uploadImageToGitHub,
   verifyGitHubToken,
 } from '../src/services/githubApi';
@@ -54,38 +53,6 @@ describe('GitHub API client', () => {
     );
   });
 
-  it('supports GitHub OAuth Device Flow code request and polling', async () => {
-    const mockFetch = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({
-          device_code: 'dev-123',
-          user_code: 'ABCD-EFGH',
-          verification_uri: 'https://github.com/login/device',
-          expires_in: 900,
-          interval: 5,
-        })
-      )
-      .mockResolvedValueOnce(jsonResponse({ error: 'authorization_pending' }))
-      .mockResolvedValueOnce(jsonResponse({ error: 'slow_down' }))
-      .mockResolvedValueOnce(jsonResponse({ access_token: 'gho_authorized_token' })) as unknown as typeof fetch;
-
-    const session = await requestDeviceCode('client-id-1', 'repo', mockFetch);
-    expect(session.userCode).toBe('ABCD-EFGH');
-
-    const pending = await pollDeviceAccessToken('client-id-1', session.deviceCode, mockFetch);
-    expect(pending).toEqual({ status: 'pending' });
-
-    const slow = await pollDeviceAccessToken('client-id-1', session.deviceCode, mockFetch);
-    expect(slow).toEqual({ status: 'pending', slowDown: true });
-
-    const authorized = await pollDeviceAccessToken('client-id-1', session.deviceCode, mockFetch);
-    expect(authorized).toEqual({
-      status: 'authorized',
-      accessToken: 'gho_authorized_token',
-    });
-  });
-
   it('checks repository access and permissions', async () => {
     const mockFetch = vi.fn(async () =>
       jsonResponse({
@@ -107,6 +74,64 @@ describe('GitHub API client', () => {
       isPrivate: false,
       canPush: true,
     });
+  });
+
+  it('lists only image files inside images/ and returns empty on 404', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse([
+          {
+            name: 'zebra.png',
+            path: 'images/zebra.png',
+            sha: 's2',
+            size: 1200,
+            type: 'file',
+            download_url: 'https://raw.githubusercontent.com/o/r/main/images/zebra.png?token=abc',
+            html_url: 'https://github.com/o/r/blob/main/images/zebra.png',
+          },
+          {
+            name: 'notes.txt',
+            path: 'images/notes.txt',
+            sha: 's3',
+            size: 50,
+            type: 'file',
+            download_url: 'https://raw.githubusercontent.com/o/r/main/images/notes.txt',
+            html_url: 'https://github.com/o/r/blob/main/images/notes.txt',
+          },
+          {
+            name: 'subdir',
+            path: 'images/subdir',
+            sha: 'd1',
+            size: 0,
+            type: 'dir',
+            download_url: null,
+            html_url: 'https://github.com/o/r/tree/main/images/subdir',
+          },
+          {
+            name: 'alpha.jpg',
+            path: 'images/alpha.jpg',
+            sha: 's1',
+            size: 800,
+            type: 'file',
+            download_url: null,
+            html_url: 'https://github.com/o/r/blob/main/images/alpha.jpg',
+          },
+        ])
+      )
+      .mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, 404)) as unknown as typeof fetch;
+
+    const images = await listImagesFolderContents('tok', 'o', 'r', 'main', mockFetch);
+    expect(images.map((img) => img.name)).toEqual(['alpha.jpg', 'zebra.png']);
+    expect(images[1].rawUrl).toBe(
+      'https://raw.githubusercontent.com/o/r/main/images/zebra.png?token=abc'
+    );
+    expect((mockFetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      'https://api.github.com/repos/o/r/contents/images?ref=main'
+    );
+
+    const empty = await listImagesFolderContents('tok', 'o', 'r', 'main', mockFetch);
+    expect(empty).toEqual([]);
   });
 
   it('blocks access to paths outside the images/ folder', async () => {
@@ -179,6 +204,32 @@ describe('GitHub API client', () => {
     const parsedBody = JSON.parse(putCall[1].body as string);
     expect(parsedBody.content).toBe('SGVsbG8=');
     expect(parsedBody.sha).toBeUndefined();
+  });
+
+  it('skips upload without PUT when conflictStrategy is skip and file already exists', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ sha: 'existing-sha' }, 200)) as unknown as typeof fetch;
+
+    const result = await uploadImageToGitHub(
+      {
+        token: 'ghp_123',
+        owner: 'octocat',
+        repo: 'media',
+        branch: 'main',
+        fileName: 'cat.png',
+        base64Content: 'SGVsbG8=',
+        commitMessage: 'Upload cat',
+        conflictStrategy: 'skip',
+      },
+      mockFetch
+    );
+
+    expect(result.skipped).toBe(true);
+    expect(result.path).toBe('images/cat.png');
+    expect(result.sha).toBe('existing-sha');
+    expect(result.relativeMarkdown).toBe('![cat.png](./images/cat.png)');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('auto-renames inside images/ when conflictStrategy is rename and file exists', async () => {
@@ -292,5 +343,121 @@ describe('GitHub API client', () => {
         method: 'DELETE',
       })
     );
+  });
+
+  it('retries delete with fresh sha on 409 conflict and supports 204 responses', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ message: 'sha does not match' }, 409))
+      .mockResolvedValueOnce(jsonResponse({ sha: 'fresh-sha-2' }, 200))
+      .mockResolvedValueOnce(new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+    await deleteFileFromGitHub(
+      {
+        token: 'ghp_123',
+        owner: 'octocat',
+        repo: 'media',
+        branch: 'main',
+        path: 'images/cat.png',
+        sha: 'stale-sha-1',
+      },
+      mockFetch
+    );
+
+    const calls = (mockFetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(JSON.parse(calls[0][1].body as string).sha).toBe('stale-sha-1');
+    expect(JSON.parse(calls[2][1].body as string).sha).toBe('fresh-sha-2');
+  });
+
+  it('surfaces error when delete fails with 403 or 404', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ message: 'Resource not accessible by integration' }, 403))
+      .mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, 404)) as unknown as typeof fetch;
+
+    await expect(
+      deleteFileFromGitHub(
+        {
+          token: 'ghp_123',
+          owner: 'octocat',
+          repo: 'media',
+          branch: 'main',
+          path: 'images/cat.png',
+          sha: 'blob-sha-1',
+        },
+        mockFetch
+      )
+    ).rejects.toThrow(/Permission denied/);
+
+    await expect(
+      deleteFileFromGitHub(
+        {
+          token: 'ghp_123',
+          owner: 'octocat',
+          repo: 'media',
+          branch: 'main',
+          path: 'images/cat.png',
+          sha: 'blob-sha-1',
+        },
+        mockFetch
+      )
+    ).rejects.toThrow(/404/);
+  });
+
+  it('skips pre-PUT existence check when skipExistenceCheck is true and handles 422 race', async () => {
+    const fastFetch = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        content: {
+          path: 'images/new.png',
+          sha: 'new-sha-1',
+          html_url: 'https://github.com/octocat/media/blob/main/images/new.png',
+          download_url: null,
+        },
+        commit: { sha: 'commit-1' },
+      })
+    ) as unknown as typeof fetch;
+
+    const uploaded = await uploadImageToGitHub(
+      {
+        token: 'ghp_123',
+        owner: 'octocat',
+        repo: 'media',
+        branch: 'main',
+        fileName: 'new.png',
+        base64Content: 'SGVsbG8=',
+        commitMessage: 'Upload new.png',
+        conflictStrategy: 'skip',
+        skipExistenceCheck: true,
+      },
+      fastFetch
+    );
+
+    expect(uploaded.skipped).toBe(false);
+    expect(fastFetch).toHaveBeenCalledTimes(1);
+
+    const raceFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ message: '"sha" wasn\'t supplied.' }, 422))
+      .mockResolvedValueOnce(jsonResponse({ sha: 'race-sha' }, 200)) as unknown as typeof fetch;
+
+    const raced = await uploadImageToGitHub(
+      {
+        token: 'ghp_123',
+        owner: 'octocat',
+        repo: 'media',
+        branch: 'main',
+        fileName: 'dup.png',
+        base64Content: 'SGVsbG8=',
+        commitMessage: 'Upload dup.png',
+        conflictStrategy: 'skip',
+        skipExistenceCheck: true,
+      },
+      raceFetch
+    );
+
+    expect(raced.skipped).toBe(true);
+    expect(raced.sha).toBe('race-sha');
+    expect(raceFetch).toHaveBeenCalledTimes(2);
   });
 });

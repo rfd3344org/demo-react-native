@@ -4,15 +4,15 @@ import { Platform } from 'react-native';
 import type { GitHubConfig } from '../types/github';
 
 const TOKEN_KEY = 'github_uploader_pat';
-const SETTINGS_KEY = 'github_uploader_settings_v2';
+const SETTINGS_KEY = 'github_uploader_settings_v3';
+const LEGACY_SETTINGS_KEY = 'github_uploader_settings_v2';
 
 export const DEFAULT_CONFIG: GitHubConfig = {
   token: '',
-  oauthClientId: process.env.EXPO_PUBLIC_GITHUB_CLIENT_ID ?? '',
   owner: '',
   repo: '',
   branch: 'main',
-  conflictStrategy: 'rename',
+  conflictStrategy: 'skip',
 };
 
 async function readToken(): Promise<string> {
@@ -53,25 +53,26 @@ async function writeToken(token: string): Promise<void> {
 }
 
 export async function loadGitHubConfig(): Promise<GitHubConfig> {
-  const [token, rawSettings] = await Promise.all([
+  const [token, rawSettings, legacyRaw] = await Promise.all([
     readToken(),
     AsyncStorage.getItem(SETTINGS_KEY),
+    AsyncStorage.getItem(LEGACY_SETTINGS_KEY),
   ]);
 
-  if (!rawSettings) {
+  const sourceRaw = rawSettings ?? legacyRaw;
+  if (!sourceRaw) {
     return { ...DEFAULT_CONFIG, token };
   }
 
   try {
-    const parsed = JSON.parse(rawSettings) as Partial<Omit<GitHubConfig, 'token'>>;
+    const parsed = JSON.parse(sourceRaw) as Partial<Omit<GitHubConfig, 'token'>>;
     return {
       token,
-      oauthClientId:
-        parsed.oauthClientId || process.env.EXPO_PUBLIC_GITHUB_CLIENT_ID || '',
       owner: parsed.owner ?? '',
       repo: parsed.repo ?? '',
       branch: parsed.branch || 'main',
-      conflictStrategy: parsed.conflictStrategy ?? 'rename',
+      // When migrating from v2, switch default conflict handling to skip.
+      conflictStrategy: rawSettings ? (parsed.conflictStrategy ?? 'skip') : 'skip',
     };
   } catch {
     return { ...DEFAULT_CONFIG, token };

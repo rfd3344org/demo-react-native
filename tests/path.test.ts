@@ -6,6 +6,7 @@ import {
   encodeRepoPath,
   estimateBase64ByteLength,
   formatBytes,
+  isImageFileName,
   parseRepoSlug,
   sanitizeFileName,
   stripBase64DataUrlPrefix,
@@ -13,6 +14,13 @@ import {
 } from '../src/utils/path';
 
 describe('path utilities', () => {
+  it('identifies image filenames correctly', () => {
+    expect(isImageFileName('hero.png')).toBe(true);
+    expect(isImageFileName('photo.JPEG')).toBe(true);
+    expect(isImageFileName('icon.svg')).toBe(true);
+    expect(isImageFileName('README.md')).toBe(false);
+  });
+
   it('parses owner/repo slugs and GitHub URLs', () => {
     expect(parseRepoSlug('octocat/assets')).toEqual({ owner: 'octocat', repo: 'assets' });
     expect(parseRepoSlug('https://github.com/octocat/assets.git')).toEqual({

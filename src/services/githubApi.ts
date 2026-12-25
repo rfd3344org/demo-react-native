@@ -1,20 +1,20 @@
 import type {
   ConflictStrategy,
-  DeviceCodeResponse,
   GitHubRepoSummary,
   GitHubUser,
+  RepoImageEntry,
 } from '../types/github';
 import {
   appendSuffixToFileName,
   buildGitHubUrls,
   buildImagesRepoPath,
   encodeRepoPath,
+  isImageFileName,
   stripBase64DataUrlPrefix,
   UPLOAD_FOLDER,
 } from '../utils/path';
 
 const GITHUB_API_BASE = 'https://api.github.com';
-const GITHUB_OAUTH_BASE = 'https://github.com/login';
 
 export class GitHubApiError extends Error {
   readonly status: number;
@@ -37,9 +37,11 @@ export interface UploadImageParams {
   base64Content: string;
   commitMessage: string;
   conflictStrategy: ConflictStrategy;
+  skipExistenceCheck?: boolean;
 }
 
 export interface UploadImageResult {
+  skipped: boolean;
   path: string;
   sha: string;
   commitSha: string;
@@ -129,102 +131,6 @@ function assertImagesFolderPath(repoPath: string): string {
     );
   }
   return clean;
-}
-
-export async function requestDeviceCode(
-  clientId: string,
-  scope = 'repo',
-  fetchImpl: FetchLike = fetch
-): Promise<DeviceCodeResponse> {
-  const cleanClientId = clientId.trim();
-  if (!cleanClientId) {
-    throw new GitHubApiError('GitHub OAuth App Client ID is required for browser login.', 400);
-  }
-
-  const body = new URLSearchParams({
-    client_id: cleanClientId,
-    scope,
-  }).toString();
-
-  const data = await requestJson<{
-    device_code: string;
-    user_code: string;
-    verification_uri: string;
-    expires_in: number;
-    interval: number;
-    error?: string;
-    error_description?: string;
-  }>(fetchImpl, `${GITHUB_OAUTH_BASE}/device/code`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body,
-  });
-
-  if (data.error) {
-    throw new GitHubApiError(data.error_description || data.error, 400);
-  }
-
-  return {
-    deviceCode: data.device_code,
-    userCode: data.user_code,
-    verificationUri: data.verification_uri,
-    expiresIn: data.expires_in,
-    interval: data.interval || 5,
-  };
-}
-
-export type DevicePollResult =
-  | { status: 'authorized'; accessToken: string }
-  | { status: 'pending'; slowDown?: boolean };
-
-export async function pollDeviceAccessToken(
-  clientId: string,
-  deviceCode: string,
-  fetchImpl: FetchLike = fetch
-): Promise<DevicePollResult> {
-  const body = new URLSearchParams({
-    client_id: clientId.trim(),
-    device_code: deviceCode.trim(),
-    grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-  }).toString();
-
-  const data = await requestJson<{
-    access_token?: string;
-    error?: string;
-    error_description?: string;
-  }>(fetchImpl, `${GITHUB_OAUTH_BASE}/oauth/access_token`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body,
-  });
-
-  if (data.access_token) {
-    return { status: 'authorized', accessToken: data.access_token };
-  }
-
-  if (data.error === 'authorization_pending') {
-    return { status: 'pending' };
-  }
-  if (data.error === 'slow_down') {
-    return { status: 'pending', slowDown: true };
-  }
-  if (data.error === 'expired_token') {
-    throw new GitHubApiError('Login code expired. Please request a new code.', 408);
-  }
-  if (data.error === 'access_denied') {
-    throw new GitHubApiError('GitHub login was cancelled or denied.', 403);
-  }
-
-  throw new GitHubApiError(
-    data.error_description || data.error || 'GitHub OAuth login failed.',
-    400
-  );
 }
 
 export async function verifyGitHubToken(
@@ -341,6 +247,81 @@ export async function listRepoBranches(
   return data.map((branch) => branch.name);
 }
 
+export async function listImagesFolderContents(
+  token: string,
+  owner: string,
+  repo: string,
+  branch: string,
+  fetchImpl: FetchLike = fetch
+): Promise<RepoImageEntry[]> {
+  const cleanOwner = owner.trim();
+  const cleanRepo = repo.trim();
+  const cleanBranch = branch.trim() || 'main';
+  if (!token.trim() || !cleanOwner || !cleanRepo) {
+    throw new GitHubApiError('Token, owner, and repository name are required.', 400);
+  }
+
+  const encodedOwner = encodeURIComponent(cleanOwner);
+  const encodedRepo = encodeURIComponent(cleanRepo);
+  const encodedBranch = encodeURIComponent(cleanBranch);
+  const url = `${GITHUB_API_BASE}/repos/${encodedOwner}/${encodedRepo}/contents/${UPLOAD_FOLDER}?ref=${encodedBranch}`;
+
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: createHeaders(token),
+    cache: 'no-store',
+  });
+
+  if (response.status === 404) {
+    return [];
+  }
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const raw = (await response.json()) as unknown;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  return raw
+    .filter(
+      (item: { type?: string; name?: string }) =>
+        item.type === 'file' && Boolean(item.name) && isImageFileName(item.name ?? '')
+    )
+    .map(
+      (item: {
+        name: string;
+        path: string;
+        sha: string;
+        size?: number;
+        download_url?: string | null;
+        html_url?: string;
+      }) => {
+        const urls = buildGitHubUrls({
+          owner: cleanOwner,
+          repo: cleanRepo,
+          branch: cleanBranch,
+          path: item.path,
+          downloadUrl: item.download_url,
+          altText: item.name,
+        });
+        return {
+          name: item.name,
+          path: item.path,
+          sha: item.sha,
+          size: item.size ?? 0,
+          htmlUrl: item.html_url || urls.htmlUrl,
+          rawUrl: urls.rawUrl,
+          cdnUrl: urls.cdnUrl,
+          markdown: urls.markdown,
+          relativeMarkdown: urls.relativeMarkdown,
+        };
+      }
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function getExistingImageSha(
   token: string,
   owner: string,
@@ -359,6 +340,7 @@ export async function getExistingImageSha(
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: createHeaders(token),
+    cache: 'no-store',
   });
 
   if (response.status === 404) {
@@ -399,16 +381,33 @@ export async function uploadImageToGitHub(
   }
 
   let targetPath = buildImagesRepoPath(params.fileName);
-  let existingSha = await getExistingImageSha(
-    token,
-    owner,
-    repo,
-    branch,
-    targetPath,
-    fetchImpl
-  );
+  let existingSha = params.skipExistenceCheck
+    ? null
+    : await getExistingImageSha(token, owner, repo, branch, targetPath, fetchImpl);
 
   if (existingSha) {
+    if (params.conflictStrategy === 'skip') {
+      const urls = buildGitHubUrls({
+        owner,
+        repo,
+        branch,
+        path: targetPath,
+        altText: targetPath.split('/').pop(),
+      });
+      return {
+        skipped: true,
+        path: targetPath,
+        sha: existingSha,
+        commitSha: '',
+        htmlUrl: urls.htmlUrl,
+        rawUrl: urls.rawUrl,
+        cdnUrl: urls.cdnUrl,
+        markdown: urls.markdown,
+        relativePath: urls.relativePath,
+        relativeMarkdown: urls.relativeMarkdown,
+      };
+    }
+
     if (params.conflictStrategy === 'fail') {
       throw new GitHubApiError(
         `A file already exists at "${targetPath}" on branch "${branch}".`,
@@ -469,7 +468,48 @@ export async function uploadImageToGitHub(
     body.sha = existingSha;
   }
 
-  const result = await requestJson<{
+  const putResponse = await fetchImpl(putUrl, {
+    method: 'PUT',
+    headers: createHeaders(token, true),
+    body: JSON.stringify(body),
+  });
+
+  if (!putResponse.ok) {
+    if (params.skipExistenceCheck && putResponse.status === 422) {
+      const raceSha = await getExistingImageSha(
+        token,
+        owner,
+        repo,
+        branch,
+        targetPath,
+        fetchImpl
+      ).catch(() => null);
+      if (raceSha) {
+        const urls = buildGitHubUrls({
+          owner,
+          repo,
+          branch,
+          path: targetPath,
+          altText: targetPath.split('/').pop(),
+        });
+        return {
+          skipped: true,
+          path: targetPath,
+          sha: raceSha,
+          commitSha: '',
+          htmlUrl: urls.htmlUrl,
+          rawUrl: urls.rawUrl,
+          cdnUrl: urls.cdnUrl,
+          markdown: urls.markdown,
+          relativePath: urls.relativePath,
+          relativeMarkdown: urls.relativeMarkdown,
+        };
+      }
+    }
+    throw await parseErrorResponse(putResponse);
+  }
+
+  const result = (await putResponse.json()) as {
     content: {
       path: string;
       sha: string;
@@ -479,11 +519,7 @@ export async function uploadImageToGitHub(
     commit: {
       sha: string;
     };
-  }>(fetchImpl, putUrl, {
-    method: 'PUT',
-    headers: createHeaders(token, true),
-    body: JSON.stringify(body),
-  });
+  };
 
   const urls = buildGitHubUrls({
     owner,
@@ -495,6 +531,7 @@ export async function uploadImageToGitHub(
   });
 
   return {
+    skipped: false,
     path: result.content.path,
     sha: result.content.sha,
     commitSha: result.commit.sha,
@@ -507,6 +544,19 @@ export async function uploadImageToGitHub(
   };
 }
 
+async function sendDeleteRequest(
+  fetchImpl: FetchLike,
+  url: string,
+  token: string,
+  body: { message: string; sha: string; branch: string }
+): Promise<Response> {
+  return fetchImpl(url, {
+    method: 'DELETE',
+    headers: createHeaders(token, true),
+    body: JSON.stringify(body),
+  });
+}
+
 export async function deleteFileFromGitHub(
   params: DeleteFileParams,
   fetchImpl: FetchLike = fetch
@@ -516,9 +566,19 @@ export async function deleteFileFromGitHub(
   const owner = params.owner.trim();
   const repo = params.repo.trim();
   const branch = params.branch.trim() || 'main';
+  if (!token || !owner || !repo) {
+    throw new GitHubApiError(
+      'GitHub token, repository owner, and repository name are required.',
+      400
+    );
+  }
+
   const encodedOwner = encodeURIComponent(owner);
   const encodedRepo = encodeURIComponent(repo);
   const encodedPath = encodeRepoPath(safePath);
+  const url = `${GITHUB_API_BASE}/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}`;
+  const message =
+    params.commitMessage?.trim() || `Delete ${safePath.split('/').pop() ?? 'image'}`;
 
   let sha = params.sha;
   if (!sha) {
@@ -536,17 +596,34 @@ export async function deleteFileFromGitHub(
     sha = latestSha;
   }
 
-  await requestJson(
-    fetchImpl,
-    `${GITHUB_API_BASE}/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}`,
-    {
-      method: 'DELETE',
-      headers: createHeaders(token, true),
-      body: JSON.stringify({
-        message: params.commitMessage?.trim() || `Delete ${safePath.split('/').pop() ?? 'image'}`,
-        sha,
-        branch,
-      }),
+  let response = await sendDeleteRequest(fetchImpl, url, token, {
+    message,
+    sha,
+    branch,
+  });
+
+  if (response.status === 409) {
+    const latestSha = await getExistingImageSha(
+      token,
+      owner,
+      repo,
+      branch,
+      safePath,
+      fetchImpl
+    );
+    if (!latestSha) {
+      return;
     }
-  );
+    if (latestSha !== sha) {
+      response = await sendDeleteRequest(fetchImpl, url, token, {
+        message,
+        sha: latestSha,
+        branch,
+      });
+    }
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
 }

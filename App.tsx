@@ -10,17 +10,27 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { HistoryScreen } from './src/screens/HistoryScreen';
+import { ImagesScreen } from './src/screens/ImagesScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { UploadScreen } from './src/screens/UploadScreen';
 import { AppProvider, useAppState } from './src/state/AppContext';
 import { Colors } from './src/theme/colors';
 
-type TabKey = 'upload' | 'history' | 'settings';
+type TabKey = 'upload' | 'images' | 'settings';
 
 const AppShell: React.FC = () => {
-  const { ready, isSignedIn, history, connectedUser } = useAppState();
+  const {
+    ready,
+    isSignedIn,
+    repoImages,
+    loadingRepoImages,
+    connectedUser,
+    refreshRepoImages,
+    uploadQueue,
+    uploading,
+    uploadProgress,
+  } = useAppState();
   const [activeTab, setActiveTab] = useState<TabKey>('upload');
 
   if (!ready) {
@@ -40,8 +50,8 @@ const AppShell: React.FC = () => {
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <Ionicons name="logo-github" size={22} color={Colors.dark} />
-          <Text style={styles.headerTitle}>GitHub Image Uploader</Text>
+          <Image source={require('./assets/icon.png')} style={styles.headerAppIcon} />
+          <Text style={styles.headerTitle}>jh image keeper</Text>
         </View>
         {connectedUser ? (
           <TouchableOpacity
@@ -56,11 +66,49 @@ const AppShell: React.FC = () => {
         ) : null}
       </View>
 
+      {uploading && activeTab !== 'upload' ? (
+        <TouchableOpacity
+          style={styles.uploadBanner}
+          onPress={() => setActiveTab('upload')}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="View upload progress"
+        >
+          <View style={styles.uploadBannerRow}>
+            <ActivityIndicator size="small" color={Colors.primary} />
+            <Text style={styles.uploadBannerText} numberOfLines={1}>
+              {uploadProgress?.label ?? 'Uploading images...'}
+            </Text>
+            <Text style={styles.uploadBannerAction}>View</Text>
+          </View>
+          {uploadProgress && uploadProgress.phase === 'uploading' && uploadProgress.total > 0 ? (
+            <View style={styles.progressTrack}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    width: `${Math.min(
+                      100,
+                      Math.round((uploadProgress.current / uploadProgress.total) * 100)
+                    )}%`,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+        </TouchableOpacity>
+      ) : null}
+
       <View style={styles.body}>
-        {activeTab === 'upload' && (
-          <UploadScreen onOpenSettings={() => setActiveTab('settings')} />
+        <View style={[styles.tabPane, activeTab !== 'upload' && styles.hiddenPane]}>
+          <UploadScreen
+            active={activeTab === 'upload'}
+            onOpenSettings={() => setActiveTab('settings')}
+          />
+        </View>
+        {activeTab === 'images' && (
+          <ImagesScreen onSelectRepoPress={() => setActiveTab('upload')} />
         )}
-        {activeTab === 'history' && <HistoryScreen />}
         {activeTab === 'settings' && <SettingsScreen />}
       </View>
 
@@ -68,15 +116,21 @@ const AppShell: React.FC = () => {
         <TabButton
           label="Upload"
           icon="cloud-upload-outline"
+          badge={uploading || uploadQueue.length > 0 ? uploadQueue.length : undefined}
           active={activeTab === 'upload'}
           onPress={() => setActiveTab('upload')}
         />
         <TabButton
-          label="History"
-          icon="images-outline"
-          badge={history.length}
-          active={activeTab === 'history'}
-          onPress={() => setActiveTab('history')}
+          label="Preview"
+          icon="eye-outline"
+          badge={repoImages.length}
+          active={activeTab === 'images'}
+          onPress={() => {
+            setActiveTab('images');
+            if (!loadingRepoImages && !uploading) {
+              void refreshRepoImages();
+            }
+          }}
         />
         <TabButton
           label="Settings"
@@ -105,7 +159,7 @@ const TabButton: React.FC<{
       />
       {badge !== undefined && badge > 0 ? (
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
+          <Text style={styles.badgeText}>{badge}</Text>
         </View>
       ) : null}
     </View>
@@ -162,10 +216,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  headerAppIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+  },
   headerTitle: {
     fontSize: 17,
     fontWeight: '800',
     color: Colors.text,
+  },
+  uploadBanner: {
+    backgroundColor: Colors.primarySoft,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  uploadBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  uploadBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.text,
+  },
+  uploadBannerAction: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.primary,
+  },
+  progressTrack: {
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'rgba(9, 105, 218, 0.2)',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: Colors.primary,
+  },
+  tabPane: {
+    flex: 1,
+  },
+  hiddenPane: {
+    display: 'none',
   },
   userPill: {
     flexDirection: 'row',
@@ -210,7 +310,7 @@ const styles = StyleSheet.create({
   badge: {
     position: 'absolute',
     top: -4,
-    right: -12,
+    left: 14,
     minWidth: 16,
     height: 16,
     borderRadius: 8,

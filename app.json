@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "GitHub Image Uploader",
-    "slug": "github-image-uploader",
+    "name": "jh image keeper",
+    "slug": "jh-image-keeper",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -28,8 +28,16 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow GitHub Image Uploader to select photos to upload to your repository.",
-          "cameraPermission": "Allow GitHub Image Uploader to take photos to upload to your repository."
+          "photosPermission": "Allow jh image keeper to select photos to upload to your repository.",
+          "cameraPermission": "Allow jh image keeper to take photos to upload to your repository."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": false,
+          "savePhotosPermission": "Allow jh image keeper to save images from your repository to your photo library.",
+          "granularPermissions": ["photo"]
         }
       ]
     ]

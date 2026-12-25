@@ -2,6 +2,15 @@ export const UPLOAD_FOLDER = 'images';
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'avif', 'svg']);
 
+export function isImageFileName(name: string): boolean {
+  const dotIndex = name.lastIndexOf('.');
+  if (dotIndex <= 0) {
+    return false;
+  }
+  const ext = name.slice(dotIndex + 1).toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
 export function parseRepoSlug(input: string): { owner: string; repo: string } | null {
   const trimmed = input
     .trim()
